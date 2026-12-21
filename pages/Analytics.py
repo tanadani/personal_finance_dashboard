@@ -3,7 +3,9 @@ import numpy as np
 import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
-from utils import get_db_connection, get_currency, generate_full_log, generate_net_worth, apply_monthly_xaxis
+from utils import (get_db_connection, get_currency, generate_full_log, generate_net_worth,
+                   apply_monthly_xaxis, monthly_rows, year_to_date, change_badge,
+                   trailing_savings_rate, liquid_change)
 
 conn = get_db_connection()
 c = conn.cursor()
@@ -29,10 +31,8 @@ col1, col2 = st.columns(2)
 with col1:
     # pension snapshots are sporadic, so the month-over-month delta tracks the
     # liquid side only — the last two months of actual position data
-    liquid_series = full_data['end_value']
-    if len(liquid_series) >= 2:
-        mom_change = liquid_series.iloc[-1] - liquid_series.iloc[-2]
-        mom_pct = mom_change / liquid_series.iloc[-2] if liquid_series.iloc[-2] else 0
+    _, mom_change, mom_pct = liquid_change(full_data)  # shared with the Home page
+    if mom_change is not None:
         st.metric("Liquid Assets", f"{CUR}{latest['liquid']:,.0f}",
                   f"{CUR}{mom_change:+,.0f} ({mom_pct:+.1%}) vs last month")
     else:
@@ -86,7 +86,7 @@ focus_view = st.toggle(
 
 # exclude the first month — its "savings" is the opening balances flowing in,
 # which belongs in the cumulative chart above but would dwarf the monthly bars
-monthly_data = full_data[full_data['date'] > full_data['date'].min()]
+monthly_data = monthly_rows(full_data)
 
 fig2 = px.bar(
     monthly_data,
@@ -157,6 +157,46 @@ else:
            f" Only {len(trailing)} month(s) of data available so far, not a full year.")
     )
 
+# savings rate
+#
+# Share of take-home income kept each month. Savings only — capital gains are
+# left out so this tracks habits, not the market. Monthly bars are noisy
+# (bonus months, one-off purchases), so a rolling 12-month line sits on top:
+# 12 months of savings over 12 months of income, a ratio of totals, so a big
+# bonus month counts by its size rather than as one month in twelve.
+st.subheader('Savings Rate')
+
+rate_data = monthly_data.copy()
+rate_data['savings_rate'] = rate_data['savings'] / rate_data['income'].replace(0, np.nan)
+rate_data['savings_rate_12m'] = (rate_data['savings'].rolling(12).sum()
+                                 / rate_data['income'].rolling(12).sum().replace(0, np.nan))
+
+if rate_data['savings_rate'].notna().any():
+    fig_rate = go.Figure()
+    fig_rate.add_trace(go.Bar(
+        x=rate_data['date'], y=rate_data['savings_rate'], name='Monthly',
+        marker_color=np.where(rate_data['savings_rate'] < 0, '#d6452a', '#2a78d6'),
+        hovertemplate='%{x|%b %Y}: %{y:.1%}<extra></extra>',
+    ))
+    if rate_data['savings_rate_12m'].notna().any():
+        fig_rate.add_trace(go.Scatter(
+            x=rate_data['date'], y=rate_data['savings_rate_12m'], mode='lines',
+            name='Rolling 12 months', line=dict(color='#d6782a', width=3),
+            hovertemplate='%{x|%b %Y}: %{y:.1%}<extra></extra>',
+        ))
+    fig_rate.update_layout(yaxis_tickformat=".0%", xaxis_title=None,
+                           yaxis_title='Share of income saved', legend_title=None)
+    apply_monthly_xaxis(fig_rate, len(rate_data))
+    st.plotly_chart(fig_rate)
+
+    rate_12m, rate_rows = trailing_savings_rate(full_data)
+    if rate_12m is not None:
+        st.metric(f"Savings Rate ({len(rate_rows)}m)", f"{rate_12m:.1%}")
+    st.caption(
+        "Savings ÷ take-home income. Capital gains and pension contributions are not "
+        "counted. The rolling line starts once 12 months of data exist."
+    )
+
 # monthly expenses
 
 st.subheader('Monthly Expenses')
@@ -193,7 +233,9 @@ today = pd.Timestamp.today()
 current_fy_start = pd.Timestamp(year=today.year, month=1, day=1)
 current_fy_end = pd.Timestamp(year=today.year + 1, month=1, day=1)
 
-current_fy_data = full_data[(full_data['date'] >= current_fy_start) & (full_data['date'] < current_fy_end)]
+# this year so far, and the same months of last year to compare against
+# (shared with the Home page, so both show identical figures)
+current_fy_data, prev_period, prev_label = year_to_date(full_data, today)
 
 if current_fy_data.empty:
     st.info(f"No data available for {current_fy_start.strftime('%b %Y')} – {current_fy_end.strftime('%b %Y')}.")
@@ -203,28 +245,26 @@ else:
     current_fy_total_savings = current_fy_income_savings + current_fy_capital_gain
     current_fy_expenses = current_fy_data['expenses'].sum()
 
-    # change vs the same months of the previous year (Jan up to this year's
-    # latest logged month), so a part-finished year isn't compared against a
-    # full one — no delta shown when there is nothing (or zero) to compare to
-    prev_fy_start = pd.Timestamp(year=today.year - 1, month=1, day=1)
-    prev_period_end = current_fy_data['date'].max() - pd.DateOffset(years=1)
-    prev_period_expenses = full_data.loc[(full_data['date'] >= prev_fy_start)
-                                         & (full_data['date'] <= prev_period_end), 'expenses'].sum()
-    prev_period_label = (f"{prev_period_end:%b %Y}" if prev_period_end.month == 1
-                         else f"{prev_fy_start:%b}–{prev_period_end:%b %Y}")
-    expenses_delta = (f"{current_fy_expenses / prev_period_expenses - 1:+.1%} vs {prev_period_label}"
-                      if prev_period_expenses else None)
+    # badges: % change vs the same months last year, or the money change when
+    # last year's figure was zero or negative; none without a previous period
+    prev_income_savings = prev_period['savings'].sum() if prev_label else None
+    prev_total_savings = (prev_income_savings + prev_period['capital_gain'].sum()
+                          if prev_label else None)
+    prev_expenses = prev_period['expenses'].sum() if prev_label else None
 
     current_fy_twr = (1 + current_fy_data['monthly_returns'].fillna(0)).prod() - 1
 
     st.subheader(f"{current_fy_start.strftime('%b %Y')} – {current_fy_end.strftime('%b %Y')}")
 
     col1, col2, col3, col4 = st.columns(4)
-    col1.metric("Total Savings", f"{CUR}{current_fy_total_savings:,.0f}")
-    col2.metric("From Income", f"{CUR}{current_fy_income_savings:,.0f}")
+    col1.metric("Total Savings", f"{CUR}{current_fy_total_savings:,.0f}",
+                change_badge(current_fy_total_savings, prev_total_savings, prev_label))
+    col2.metric("From Income", f"{CUR}{current_fy_income_savings:,.0f}",
+                change_badge(current_fy_income_savings, prev_income_savings, prev_label))
     col3.metric("From Capital Gains", f"{CUR}{current_fy_capital_gain:,.0f}", f"{current_fy_twr:.1%} time-weighted return")
     # inverse: rising expenses show red, falling show green
-    col4.metric("Total Expenses", f"{CUR}{current_fy_expenses:,.0f}", expenses_delta,
+    col4.metric("Total Expenses", f"{CUR}{current_fy_expenses:,.0f}",
+                change_badge(current_fy_expenses, prev_expenses, prev_label),
                 delta_color="inverse")
 
 # --- PREVIOUS FISCAL YEAR SUMMARY ---

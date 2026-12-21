@@ -3,7 +3,7 @@ import plotly.express as px
 import streamlit as st
 import datetime as dt
 from utils import (get_db_connection, generate_trip_data, export_db_to_csv, get_currency,
-                   backup_db, DATE_FORMAT, writes_locked)
+                   backup_db, DATE_FORMAT, writes_locked, generate_full_log, monthly_rows)
 
 conn = get_db_connection()
 c = conn.cursor()
@@ -58,6 +58,73 @@ if not trips.empty:
     fig3 = px.bar(yearly_trips, x='Year', y='Cost')
     fig3.update_layout(xaxis_title='Year', yaxis_title=f'Total Cost ({CUR})')
     st.plotly_chart(fig3)
+
+    # --- TRAVEL AS A SHARE OF SPENDING ---
+    #
+    # Monthly expenses are what's left of income after money goes into the
+    # tracked accounts, so trips paid from your own money are already inside
+    # them — travel ÷ expenses is a real share. Yearly, not monthly: a trip is
+    # logged in one month while the money goes out over several (flights
+    # booked months ahead). Only months that have an expenses figure count on
+    # both sides, so a part-covered year compares like with like; the first
+    # logged month is left out, as its expenses are zeroed.
+    full_data = generate_full_log(c, warn=False)  # Analytics already shows its warnings
+    if not full_data.empty:
+        expenses = monthly_rows(full_data)[['date', 'expenses']]
+        trip_month = trips['date'].dt.to_period('M').dt.to_timestamp()
+        covered_trips = trips[trip_month.isin(set(expenses['date']))]
+        uncovered = len(trips) - len(covered_trips)
+
+        yearly = expenses.groupby(expenses['date'].dt.year)['expenses'].agg(['sum', 'count'])
+        yearly.columns = ['expenses', 'months']
+        yearly['travel'] = covered_trips.groupby(covered_trips['date'].dt.year)['total'].sum()
+        yearly['travel'] = yearly['travel'].fillna(0)
+        yearly['other'] = yearly['expenses'] - yearly['travel']
+        yearly['share'] = yearly['travel'] / yearly['expenses'].where(yearly['expenses'] > 0)
+        yearly['label'] = [str(y) if m == 12 else f"{y} ({m} mo)"
+                           for y, m in zip(yearly.index, yearly['months'])]
+
+        if not yearly.empty:
+            st.subheader('Travel as a Share of Spending')
+            fig4 = px.bar(
+                yearly, x='label', y=['travel', 'other'],
+                labels={'label': 'Year', 'value': f'Amount ({CUR})', 'variable': ''},
+            )
+            fig4.for_each_trace(lambda t: t.update(
+                name={'travel': 'Travel', 'other': 'Other spending'}[t.name]))
+            # positioned by category index, not label: on a category axis an
+            # annotation at x="2025" is read as the 2025th category
+            for i, (total, share) in enumerate(zip(yearly['expenses'], yearly['share'])):
+                if pd.notna(share):
+                    fig4.add_annotation(x=i, y=total, text=f"{share:.0%} travel",
+                                        showarrow=False, yshift=12)
+            # category axis: labels like "2025" would otherwise be read as numbers
+            # and mixed up with text labels like "2026 (11 mo)"; headroom keeps the
+            # "% travel" labels inside the chart
+            fig4.update_xaxes(type='category')
+            fig4.update_layout(barmode='stack', xaxis_title=None,
+                               yaxis_title=f'Expenses ({CUR})', legend_title=None,
+                               yaxis_range=[0, max(yearly['expenses'].max(), yearly['travel'].max()) * 1.12])
+            st.plotly_chart(fig4)
+
+            money = lambda v: f"{CUR}{v:,.0f}"  # noqa: E731 — local display helper
+            st.dataframe(
+                pd.DataFrame({
+                    'Year': yearly['label'],
+                    'Travel': yearly['travel'].map(money),
+                    'Total Expenses': yearly['expenses'].map(money),
+                    'Travel Share': yearly['share'].map(lambda v: f"{v:.1%}" if pd.notna(v) else "—"),
+                    'Expenses excl. Travel': yearly['other'].map(money),
+                }),
+                hide_index=True, width="stretch",
+            )
+            st.caption(
+                "Expenses are your monthly income minus what went into your accounts, so "
+                "trips you paid for are already part of them. Years marked \"(n mo)\" only "
+                "cover the months with expense data, on both sides."
+                + (f" {uncovered} trip(s) fall outside those months and are not counted here."
+                   if uncovered else "")
+            )
 
 # --- INSERT ---
 

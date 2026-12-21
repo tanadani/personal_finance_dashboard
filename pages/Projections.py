@@ -3,7 +3,9 @@ import numpy as np
 import plotly.graph_objects as go
 import streamlit as st
 import datetime as dt
-from utils import get_db_connection, get_currency, generate_full_log, simulate_paths, apply_monthly_xaxis
+from utils import (get_db_connection, get_currency, generate_full_log, simulate_paths,
+                   apply_monthly_xaxis, saved_input, reset_saved_inputs, get_setting,
+                   is_randomized, random_factor)
 
 conn = get_db_connection()
 c = conn.cursor()
@@ -14,6 +16,9 @@ st.title('Projections')
 
 N_SIMS = 3000  # fixed: enough paths for smooth percentile bands, still instant
 EQUITY_RETURN = 8  # long-run historic equities return %, used as the return default
+# UK additional rate (45%) + employee NI above the upper earnings limit (2%);
+# verify against the current tax year — these move
+UK_TOP_MARGINAL_RATE = 47
 
 # ---------------------------------------------------------------------------
 # Baseline: where the projection starts from.
@@ -95,52 +100,99 @@ else:
 
 default_sigma = round(measured_sigma)
 
-# prompting all the variable inputs
+# ---------------------------------------------------------------------------
+# Assumptions
+#
+# Each input remembers its value in data/settings.json once edited, so the
+# page doesn't reset on every visit ("Reset to defaults" forgets them).
+# Exceptions, which render as plain unsaved inputs:
+#   - in Custom starting point mode, the salary and volatility belong to the
+#     person being shown, not to you, so they're never written to disk;
+#   - in randomize mode the salary is shown scaled like every other amount,
+#     and edits aren't saved, so a scaled figure can't replace the real one.
+# Volatility is only saved once edited, so until then it keeps following your
+# realised history.
+# ---------------------------------------------------------------------------
+SAVED = "projections"
+own_baseline = not custom_start
+factor = random_factor()
 
 col1, col2, col3, col4 = st.columns([1, 1, 1, 1])
 
-with col1:
-    annual_increase = st.number_input("Annual salary increase %", value=5) / 100
-with col2:
-    bonus_percentage = st.number_input("Annual bonus (% of pay)", value=60) / 100
-with col3:
-    income_tax = st.number_input("Income Tax %", value=40) / 100
 with col4:
-    expected_return = st.number_input(
-        "Expected Investment Return %", value=EQUITY_RETURN,
-        help="Defaults to the long-run historic return of equities (~8%). "
-             "Lower it for a bond-heavier, more conservative plan."
+    income_tax = saved_input(
+        st.number_input, "Marginal tax rate %", "marginal_tax", UK_TOP_MARGINAL_RATE, SAVED,
+        min_value=0, max_value=99,
+        help="Tax on each extra pound of salary and bonus. Defaults to the UK "
+             "additional rate (45%) plus National Insurance above the upper "
+             "earnings limit (2%). Also used for tax on retirement investment income.",
+    ) / 100
+with col1:
+    # the default is only a starting point: take-home pay grossed up at the
+    # marginal rate, which overstates tax on the whole salary — enter your own
+    estimated_gross = int(round(start_income * 12 / (1 - income_tax), -3)) if income_tax < 1 else 0
+    saved_gross = get_setting(SAVED, {}).get("gross_salary")
+    if own_baseline and not is_randomized():
+        gross_salary = float(saved_input(
+            st.number_input, f"Gross annual salary ({CUR})", "gross_salary", estimated_gross,
+            SAVED, min_value=0, step=1_000,
+            help="Your salary before tax. Raises and the bonus are applied to this, "
+                 "then taxed at the marginal rate before they reach take-home pay.",
+        ))
+    else:
+        # a saved (real) salary needs the demo factor; the estimate is already
+        # derived from scaled income, and custom mode is never scaled
+        unsaved_default = (int(round(saved_gross * factor, -3))
+                           if own_baseline and saved_gross is not None else estimated_gross)
+        gross_salary = float(saved_input(
+            st.number_input, f"Gross annual salary ({CUR})", "gross_salary", unsaved_default,
+            SAVED, persist=False, min_value=0, step=1_000,
+        ))
+with col2:
+    annual_increase = saved_input(
+        st.number_input, "Annual salary increase %", "salary_increase", 5, SAVED,
+    ) / 100
+with col3:
+    bonus_percentage = saved_input(
+        st.number_input, "Annual bonus (% of gross)", "bonus_pct", 60, SAVED,
     ) / 100
 
-col5, col6 = st.columns([1, 1])
+col5, col6, col7 = st.columns([1, 1, 2])
 
 with col5:
-    volatility = st.number_input(
-        "Investment Volatility %", value=int(default_sigma), min_value=0,
-        help="Annual standard deviation of returns. Higher = wider range of outcomes. "
-             "Defaults to your own realised volatility. Equities are ~15-18%, "
-             "a 60/40 portfolio ~10-12%."
+    expected_return = saved_input(
+        st.number_input, "Expected Investment Return %", "expected_return", EQUITY_RETURN, SAVED,
+        help="Defaults to the long-run historic return of equities (~8%). "
+             "Lower it for a bond-heavier, more conservative plan.",
     ) / 100
 with col6:
-    years = st.slider('Years', value=10, min_value=1, max_value=30, step=1)
+    volatility = saved_input(
+        st.number_input, "Investment Volatility %", "volatility", int(default_sigma), SAVED,
+        persist=own_baseline, min_value=0,
+        help="Annual standard deviation of returns. Higher = wider range of outcomes. "
+             "Defaults to your own realised volatility. Equities are ~15-18%, "
+             "a 60/40 portfolio ~10-12%.",
+    ) / 100
+with col7:
+    years = saved_input(st.slider, 'Years', "years", 10, SAVED,
+                        min_value=1, max_value=30, step=1)
 
 n_sims = N_SIMS
 months = years * 12
 
-st.caption(sample_note)
-
-# The recorded income is treated as take-home, so salary growth applies directly
-# to it without any assumed starting tax bracket.
-starting_tax_rate = income_tax
+note_col, reset_col = st.columns([4, 1])
+with note_col:
+    st.caption(sample_note)
+    if own_baseline and saved_gross is None and not is_randomized():
+        st.caption("Gross salary is an estimate from your take-home pay — enter your "
+                   "actual salary for accurate raises and bonus.")
+with reset_col:
+    st.button("Reset to defaults", on_click=reset_saved_inputs, args=(SAVED,),
+              help="Forget the saved assumptions on this page.")
 
 start_date = (pd.Timestamp.today().replace(day=1) + dt.timedelta(days=32)).replace(day=1)
 
 dates = pd.date_range(start=start_date, periods=months, freq="MS")
-
-# starting variables (start_income, total_assets, saving_rate come from the baseline block above)
-
-gross_income = start_income / (1 - starting_tax_rate)
-income = gross_income * (1 - income_tax)
 
 # ---------------------------------------------------------------------------
 # Monte Carlo engine
@@ -148,17 +200,25 @@ income = gross_income * (1 - income_tax)
 # Income, savings and bonus are deterministic (not market-driven), so we first
 # build the per-month contribution schedule, then hand it to the shared
 # simulate_paths engine (utils) which randomises only the market return.
+#
+# Tax model: recorded income is take-home, and stays the starting point. Raises
+# and the bonus are worked out on gross salary, and only what's left after the
+# marginal rate reaches take-home pay — so a 5% raise adds less than 5% to
+# what you keep, and the bonus arrives net.
 # ---------------------------------------------------------------------------
-inc = income
+inc = start_income        # monthly take-home
+gross = gross_salary      # annual gross
 income_path, savings_path, bonus_path, contrib_path = [], [], [], []
 
 for i in range(months):
     current_date = dates[i]
 
-    # Increase income and apply bonus every February
+    # every February: bonus on the year's gross salary, then the raise
     if current_date.month == 2 and i != 0:
-        bonus = inc * 12 * bonus_percentage
-        inc *= (1 + annual_increase)
+        bonus = gross * bonus_percentage * (1 - income_tax)
+        raise_amount = gross * annual_increase
+        gross += raise_amount
+        inc += raise_amount / 12 * (1 - income_tax)
     else:
         bonus = 0
 
@@ -226,7 +286,8 @@ colC.metric(f"Upside (90th pct)", f"{CUR}{high_terminal:,}",
 
 st.subheader('Retirement Estimation')
 
-fixed_income_return = st.number_input('Fixed Income Return %', value=5) / 100
+fixed_income_return = saved_input(st.number_input, 'Fixed Income Return %',
+                                  "fixed_income_return", 5, SAVED) / 100
 
 
 def years_to_goal(asset_series):
