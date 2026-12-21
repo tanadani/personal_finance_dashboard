@@ -41,6 +41,28 @@ fig.update_layout(barmode='stack', xaxis_title=None, yaxis_title=f'Value ({CUR})
 apply_monthly_xaxis(fig, len(pivot))
 st.plotly_chart(fig)
 
+# current value and share of portfolio per account
+#
+# Read off the latest month in the value pivot above, so an account that has
+# since been emptied (or no longer logged) drops out rather than showing a
+# stale balance. Same end values as the allocation chart below, as one snapshot.
+latest_month = pivot.index.max()
+current = pivot.loc[latest_month]
+current = current[current != 0].sort_values(ascending=False)
+current_total = current.sum()
+
+if not current.empty:
+    st.subheader(f'Current Holdings ({latest_month:%b %Y})')
+    st.dataframe(
+        pd.DataFrame({
+            'Account': [*current.index, 'Total'],
+            'Current Value': [f"{CUR}{v:,.0f}" for v in [*current, current_total]],
+            '% of Portfolio': [f"{v:.1%}" for v in [*(current / current_total), 1.0]]
+                              if current_total else ['—'] * (len(current) + 1),
+        }),
+        hide_index=True, width="stretch",
+    )
+
 # capital gains by account
 st.subheader('Capital Gains by Account')
 
