@@ -83,6 +83,37 @@ def set_setting(key, value):
         json.dump(data, f, indent=2)
 
 
+def _save_input(section, name, key):
+    data = get_setting(section, {})
+    data[name] = st.session_state[key]
+    set_setting(section, data)
+
+
+def saved_input(widget, label, name, default, section, persist=True, **kwargs):
+    """Render an input that remembers its value in data/settings.json.
+
+    The value is saved only when the user edits it (on_change), so an input
+    whose default is derived from data — e.g. volatility from realised
+    history — keeps following that data until the user overrides it.
+    `widget` is st.number_input, st.slider, ...; values live under
+    settings[section][name]. With persist=False it renders a plain,
+    unsaved input under a separate key, so the two never mix.
+    """
+    key = f"{section}_{name}"
+    if not persist:
+        return widget(label, value=default, key=f"{key}_unsaved", **kwargs)
+    value = get_setting(section, {}).get(name, default)
+    return widget(label, value=value, key=key,
+                  on_change=_save_input, args=(section, name, key), **kwargs)
+
+
+def reset_saved_inputs(section):
+    """Forget a section's saved inputs; use as a button's on_click callback."""
+    set_setting(section, {})
+    for k in [k for k in st.session_state if str(k).startswith(f"{section}_")]:
+        del st.session_state[k]
+
+
 def init_db(conn):
     """Create all tables if they don't exist yet.
 
@@ -510,13 +541,16 @@ _FULL_LOG_COLUMNS = ['income', 'inflows', 'outflows', 'end_value', 'start_value'
                      'cumulative_savings', 'date']
 
 
-def generate_full_log(c):
+def generate_full_log(c, warn=True):
+    # `warn=False` silences the data-quality warnings, for pages that only use
+    # this as context (Home, Travels) and would otherwise repeat Analytics'
+
     # loading monthly logs and salary logs from database and formatting.
     # positions come through the shared loader, so cross-account flows are
     # already in inflows/outflows — a no-op at this level, since summing the
     # accounts cancels both legs of every flow, which is exactly what keeps
     # savings and expenses free of internal transfers.
-    monthly_df = load_monthly_positions(c)
+    monthly_df = load_monthly_positions(c, warn=warn)
 
     income = c.execute(""" SELECT * from salary_logs""").fetchall()
     income_df = pd.DataFrame(income, columns=['date', 'income', 'index'])
@@ -555,7 +589,7 @@ def generate_full_log(c):
     rows_before = len(full_data)
     full_data = full_data.dropna()
     dropped = rows_before - len(full_data)
-    if dropped > 0:
+    if dropped > 0 and warn:
         st.warning(f"{dropped} month(s) excluded — missing income or position data for those periods.")
 
     # creating cumulative capital gains and savings
@@ -666,6 +700,125 @@ def generate_trip_data(c):
     trips_df['label'] = trips_df['place'] + ' — ' + trips_df['date'].dt.strftime('%b %Y')
     trips_df.sort_values('date', ascending=True, inplace=True)
     return trips_df
+
+
+# ---------------------------------------------------------------------------
+# Shared summaries
+#
+# Figures shown in more than one place (Analytics and Home) are computed here,
+# so the two pages can never disagree.
+# ---------------------------------------------------------------------------
+def monthly_rows(full_data):
+    """full_data without its first month, for month-by-month views.
+
+    The first month's savings is the opening balances flowing in, not a month
+    of saving, so charts and per-month figures leave it out (the cumulative
+    series keep it).
+    """
+    return full_data[full_data['date'] > full_data['date'].min()]
+
+
+def year_to_date(full_data, today=None):
+    """This calendar year's rows, and the same months of the previous year.
+
+    The comparison period runs from January to this year's latest logged month
+    a year earlier, so a part-finished year is never compared against a full
+    one. Returns (current, previous, previous_label); previous is empty and the
+    label None when there is nothing to compare against.
+    """
+    today = today or pd.Timestamp.today()
+    year_start = pd.Timestamp(year=today.year, month=1, day=1)
+    current = full_data[(full_data['date'] >= year_start)
+                        & (full_data['date'] < year_start + pd.DateOffset(years=1))]
+    if current.empty:
+        return current, current, None
+
+    prev_start = year_start - pd.DateOffset(years=1)
+    prev_end = current['date'].max() - pd.DateOffset(years=1)
+    previous = full_data[(full_data['date'] >= prev_start) & (full_data['date'] <= prev_end)]
+    if previous.empty:
+        return current, previous, None
+    label = (f"{prev_end:%b %Y}" if prev_end.month == 1
+             else f"{prev_start:%b}–{prev_end:%b %Y}")
+    return current, previous, label
+
+
+def liquid_change(full_data):
+    """Latest liquid assets and the change vs the previous logged month.
+
+    Returns (value, change, pct); change and pct are None with only one month.
+    """
+    values = full_data['end_value']
+    if len(values) < 2:
+        return values.iloc[-1], None, None
+    change = values.iloc[-1] - values.iloc[-2]
+    pct = change / values.iloc[-2] if values.iloc[-2] else 0
+    return values.iloc[-1], change, pct
+
+
+# A month counts as a bonus month when its income is this much above the usual
+# salary around it. 25% clears ordinary raises (yours have been under that)
+# while catching bonus payments, which are usually far larger.
+BONUS_THRESHOLD = 1.25
+
+
+def tag_bonus_months(rows):
+    """Mark the months whose income spikes above the usual salary.
+
+    The usual salary is the median income over the 13 months centred on each
+    month — a median, so the spikes themselves don't pull it up, and a
+    moving one, so it follows raises instead of flagging every month after
+    one. Adds `usual_income`, `is_bonus` and `bonus` (the amount above usual,
+    0 in regular months).
+    """
+    usual = rows['income'].rolling(13, center=True, min_periods=1).median()
+    is_bonus = rows['income'] > usual * BONUS_THRESHOLD
+    return rows.assign(usual_income=usual, is_bonus=is_bonus,
+                       bonus=(rows['income'] - usual).where(is_bonus, 0.0))
+
+
+def _rate(rows):
+    income = rows['income'].sum()
+    return rows['savings'].sum() / income if income else None
+
+
+def savings_rates(full_data, months=12):
+    """Share of take-home income saved over the last `months` months, two ways.
+
+    - `base`: regular months only — what you save out of your usual salary.
+    - `overall`: every month, so bonus months add their extra on top.
+    Savings only — investment gains are left out, so this measures habits,
+    not the market — and pension contributions aren't counted (income is
+    take-home). Ratios of totals, not averages of monthly ratios.
+
+    Bonus months are tagged across the whole history before taking the last
+    `months`, so the usual salary near the window's edges has context.
+    Returns a dict with both rates (None without income), the window's
+    `rows` and its `bonus_rows`.
+    """
+    rows = tag_bonus_months(monthly_rows(full_data)).tail(months)
+    return {
+        'base': _rate(rows[~rows['is_bonus']]),
+        'overall': _rate(rows),
+        'rows': rows,
+        'bonus_rows': rows[rows['is_bonus']],
+    }
+
+
+def change_badge(current, previous, label):
+    """Delta text for st.metric: % change, or the money change as a fallback.
+
+    A % change only means something against a positive base — from −£2k to
+    +£5k is not "−350%" — so when the previous figure is zero or negative the
+    badge shows the difference in money instead. None (no badge) when there is
+    no previous period. Signs use ASCII '-' so st.metric colours them.
+    """
+    if previous is None or label is None:
+        return None
+    if previous > 0:
+        return f"{current / previous - 1:+.1%} vs {label}"
+    diff = current - previous
+    return f"{'+' if diff >= 0 else '-'}{get_currency()}{abs(diff):,.0f} vs {label}"
 
 
 def apply_monthly_xaxis(fig, n_points, max_ticks=36):

@@ -9,11 +9,18 @@ Insert** page and every chart populates automatically.
 
 ## Features
 
+- **Home** — a one-screen summary: whether your data is up to date (and
+  whether a pension snapshot is getting old), liquid assets with the monthly
+  change, locked pension, 12-month savings rate, last month's expenses against
+  your average, a 12-month liquid-assets trend, and this year so far against
+  the same months of last year.
 - **Analytics** — liquid assets and locked pension at a glance (with
   month-over-month change on the liquid side), cumulative savings & returns,
   monthly savings/returns (with an outlier-clipping focus view), monthly
-  expenses (with trendline), monthly return %, and current/previous
-  fiscal-year summaries with time-weighted return.
+  expenses (with trendline), savings rate (monthly and rolling 12 months),
+  monthly return %, and current/previous fiscal-year summaries with
+  time-weighted return and total expenses. The current year compares savings,
+  income and expenses against the same months of last year.
 - **Investments** — per-account value, capital gains, and return % over time,
   plus whole-portfolio risk statistics (CAGR, annualised volatility, max
   drawdown, Sharpe ratio). Where cross-account flows are used, each account's
@@ -26,14 +33,16 @@ Insert** page and every chart populates automatically.
   (3,000 simulated paths shown as a median line with 10–90 and 25–75
   percentile bands) from your current savings rate, salary growth, optional
   annual bonus, and expected return/volatility — volatility defaults to your
-  own realised history. Includes a retirement estimate (when passive income
+  own realised history. Raises and the bonus are worked out on your gross
+  salary and taxed at your marginal rate before they reach take-home pay. The
+  assumptions you set are remembered between visits. Includes a retirement estimate (when passive income
   covers your expenses) and a "runway if you stopped today" figure.
 - **Pension** — private/workplace pensions tracked separately from spendable
   money: sporadic pot snapshots per provider, a Monte Carlo projection to your
   access age (contributions grow in line with salary), and what the median pot
   means in practice (tax-free lump sum, 4%-rule monthly income).
 - **Travels** — track trip costs (flights / accommodation / living) with per-trip,
-  daily, and annual breakdowns.
+  daily, and annual breakdowns, plus travel as a share of your yearly expenses.
 - **Configurable currency** and an optional **"Randomize data"** demo mode that
   multiplies every amount on every page by one random factor, so you can share a
   screenshot safely. Totals still add up and percentages (returns, allocation,
