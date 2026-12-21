@@ -13,17 +13,8 @@ CUR = get_currency()
 # title
 st.title('Analytics')
 
-# generating full data using utils function
-
-if 'randomize' not in st.session_state:
-    st.session_state['randomize'] = False
-
-randomized = st.session_state.randomize
-
-if randomized:
-    full_data = generate_full_log(c, randomized=True)
-else:
-    full_data = generate_full_log(c)
+# generating full data using utils function (randomize mode is applied inside)
+full_data = generate_full_log(c)
 
 if full_data.empty:
     st.info("No data yet. Add monthly positions and income on the **Data Insert** page to see analytics.")
@@ -31,7 +22,7 @@ if full_data.empty:
 
 # --- LIQUID ASSETS & LOCKED PENSION ---
 
-net_worth = generate_net_worth(c, full_data, randomized=randomized)
+net_worth = generate_net_worth(c, full_data)
 latest = net_worth.iloc[-1]
 
 col1, col2 = st.columns(2)

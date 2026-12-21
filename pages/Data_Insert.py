@@ -4,7 +4,7 @@ import datetime as dt
 from utils import (get_db_connection, month_input, get_currency, export_db_to_csv,
                    backup_db, DATE_FORMAT, get_setting, set_setting,
                    load_account_flows, load_monthly_positions,
-                   FLOW_DISTRIBUTION, FLOW_KIND_LABELS)
+                   FLOW_DISTRIBUTION, FLOW_KIND_LABELS, scale_money, writes_locked)
 
 conn = get_db_connection()
 c = conn.cursor()
@@ -13,8 +13,10 @@ CUR = get_currency()
 
 st.title("Data Insert")
 
-if 'randomize' not in st.session_state:
-    st.session_state['randomize'] = False
+# randomize mode: every grid and form below is pre-filled from scaled figures,
+# so all saving, importing, editing and deleting is disabled — otherwise a
+# click would write fake numbers over real ones
+locked = writes_locked()
 
 # show success message from previous action if any
 if 'data_insert_msg' in st.session_state:
@@ -28,14 +30,11 @@ all_data_df = pd.DataFrame(all_data, columns=['rowid', 'date', 'platform', 'infl
 salary_data = c.execute("SELECT rowid, * FROM salary_logs").fetchall()
 salary_data = pd.DataFrame(salary_data, columns=['rowid', 'date', 'income', 'index'])
 
-flows_df = load_account_flows(c)
+flows_df = load_account_flows(c)  # scaled by its loader in randomize mode
 
-# adding randomization option
-if st.session_state.randomize:
-    all_data_df.loc[:, ['inflows', 'outflows', 'end_value']] = 0
-    salary_data.loc[:, 'income'] = 0
-    if not flows_df.empty:
-        flows_df.loc[:, 'amount'] = 0
+# randomize mode: show the same scaled figures as every other page
+scale_money(all_data_df, ['inflows', 'outflows', 'end_value'])
+scale_money(salary_data, ['income'])
 
 # parsed datetime columns for sorting/filtering — the stored 'date' column is
 # ISO text, sortable as a string, but a real datetime is still handier here
@@ -169,7 +168,7 @@ edited = st.data_editor(
 
 st.caption(f"Saving will overwrite any existing {record_date.strftime('%B %Y')} entries below.")
 
-if st.button("Save Month", type="primary"):
+if st.button("Save Month", type="primary", disabled=locked):
     backup_db(conn)
 
     c.execute("DELETE FROM salary_logs WHERE date = ?", (date,))
@@ -251,7 +250,7 @@ else:
 
     st.caption(f"Saving will overwrite any existing {record_date.strftime('%B %Y')} flows.")
 
-    if st.button("Save Flows"):
+    if st.button("Save Flows", disabled=locked):
         rows = flows_edited.copy()
         rows['From'] = rows['From'].fillna('').astype(str).str.strip()
         rows['To'] = rows['To'].fillna('').astype(str).str.strip()
@@ -393,7 +392,7 @@ with st.expander("Bulk import (CSV)"):
                         msg += f", {bad} row(s) skipped (unreadable date)"
                     st.caption(msg + ".")
 
-                    if len(new_rows) > 0 and st.button("Import Positions"):
+                    if len(new_rows) > 0 and st.button("Import Positions", disabled=locked):
                         backup_db(conn)
                         for _, r in new_rows.iterrows():
                             conn.execute(
@@ -440,7 +439,7 @@ with st.expander("Bulk import (CSV)"):
                         msg += f", {bad} row(s) skipped (unreadable date)"
                     st.caption(msg + ".")
 
-                    if len(new_rows) > 0 and st.button("Import Income"):
+                    if len(new_rows) > 0 and st.button("Import Income", disabled=locked):
                         backup_db(conn)
                         for _, r in new_rows.iterrows():
                             conn.execute("INSERT INTO salary_logs VALUES (?, ?, ?)",
@@ -485,8 +484,8 @@ if chosen_table == 'Monthly logs':
         end_value   = st.number_input("End Value", value=int(record["end_value"]))
         confirm_del = st.checkbox("Confirm deletion")
 
-        submitted = st.form_submit_button("Update Record")
-        deleted   = st.form_submit_button("Delete Record")
+        submitted = st.form_submit_button("Update Record", disabled=locked)
+        deleted   = st.form_submit_button("Delete Record", disabled=locked)
 
         if submitted:
             backup_db(conn)
@@ -537,7 +536,7 @@ else:
         st.caption(f"Showing {latest_date.strftime('%B %Y')} only — toggle above to see all months.")
 
     edit_pool = edit_pool.copy()
-    edit_pool['label'] = edit_pool['date_dt'].dt.strftime('%b %Y') + f' — {CUR}' + edit_pool['income'].astype(str)
+    edit_pool['label'] = edit_pool['date_dt'].dt.strftime('%b %Y') + f' — {CUR}' + edit_pool['income'].round().astype(int).astype(str)
 
     selected_label = st.selectbox("Select record to edit", edit_pool['label'])
     record = edit_pool[edit_pool['label'] == selected_label].iloc[0]
@@ -547,8 +546,8 @@ else:
         income      = st.number_input("Income", value=int(record["income"]))
         confirm_del = st.checkbox("Confirm deletion")
 
-        submitted = st.form_submit_button("Update Record")
-        deleted   = st.form_submit_button("Delete Record")
+        submitted = st.form_submit_button("Update Record", disabled=locked)
+        deleted   = st.form_submit_button("Delete Record", disabled=locked)
 
         if submitted:
             backup_db(conn)
