@@ -3,7 +3,7 @@ import plotly.graph_objects as go
 import streamlit as st
 from utils import (get_db_connection, get_currency, generate_full_log, generate_net_worth,
                    generate_pension_log, monthly_rows, year_to_date, change_badge,
-                   trailing_savings_rate, liquid_change)
+                   savings_rates, liquid_change)
 
 PENSION_STALE_MONTHS = 6  # a pension snapshot older than this gets a reminder
 
@@ -71,7 +71,7 @@ if not pensions.empty:
 net_worth = generate_net_worth(c, full_data)
 latest = net_worth.iloc[-1]
 _, mom_change, mom_pct = liquid_change(full_data)
-rate_12m, rate_rows = trailing_savings_rate(full_data)
+rates = savings_rates(full_data)
 
 months = monthly_rows(full_data)
 recent = months.tail(12)
@@ -81,10 +81,15 @@ col1.metric("Liquid Assets", f"{CUR}{latest['liquid']:,.0f}",
             f"{CUR}{mom_change:+,.0f} ({mom_pct:+.1%}) vs last month"
             if mom_change is not None else None)
 col2.metric("Locked Pension", f"{CUR}{latest['pension']:,.0f}")
-col3.metric(f"Savings Rate ({len(rate_rows)}m)",
-            f"{rate_12m:.1%}" if rate_12m is not None else "—",
-            help="Savings ÷ take-home income over the last 12 months. Capital gains "
-                 "and pension contributions are not counted.")
+# base salary rate as the figure, the incl.-bonus rate as a plain grey line
+# under it (no arrow or colour: it's a second reading, not a change)
+col3.metric(f"Base Savings Rate ({len(rates['rows'])}m)",
+            f"{rates['base']:.1%}" if rates['base'] is not None else "—",
+            f"{rates['overall']:.1%} incl. bonus" if rates['overall'] is not None else None,
+            delta_color="off", delta_arrow="off",
+            help="Share of your usual salary saved in regular months, and below it the "
+                 "rate with bonus months included. Capital gains and pension "
+                 "contributions are not counted.")
 if not recent.empty:
     last_expenses = recent['expenses'].iloc[-1]
     avg_expenses = recent['expenses'].mean()

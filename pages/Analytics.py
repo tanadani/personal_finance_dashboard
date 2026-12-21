@@ -5,7 +5,7 @@ import plotly.graph_objects as go
 import streamlit as st
 from utils import (get_db_connection, get_currency, generate_full_log, generate_net_worth,
                    apply_monthly_xaxis, monthly_rows, year_to_date, change_badge,
-                   trailing_savings_rate, liquid_change)
+                   savings_rates, tag_bonus_months, BONUS_THRESHOLD, liquid_change)
 
 conn = get_db_connection()
 c = conn.cursor()
@@ -157,44 +157,73 @@ else:
            f" Only {len(trailing)} month(s) of data available so far, not a full year.")
     )
 
-# savings rate
+# savings rate, split into base salary and including bonus
 #
-# Share of take-home income kept each month. Savings only — capital gains are
-# left out so this tracks habits, not the market. Monthly bars are noisy
-# (bonus months, one-off purchases), so a rolling 12-month line sits on top:
-# 12 months of savings over 12 months of income, a ratio of totals, so a big
-# bonus month counts by its size rather than as one month in twelve.
+# Share of take-home income kept. Savings only — capital gains are left out
+# so this tracks habits, not the market. Bonus months (income well above the
+# usual salary around them, see tag_bonus_months) are told apart, giving two
+# rates: one over regular months only — what you save from your normal
+# salary — and one over every month, where bonuses add their extra on top.
+# Both rolling lines are 12-month ratios of totals.
 st.subheader('Savings Rate')
 
-rate_data = monthly_data.copy()
+rate_data = tag_bonus_months(monthly_data)
 rate_data['savings_rate'] = rate_data['savings'] / rate_data['income'].replace(0, np.nan)
-rate_data['savings_rate_12m'] = (rate_data['savings'].rolling(12).sum()
+regular = ~rate_data['is_bonus']
+rate_data['base_rate_12m'] = (
+    rate_data['savings'].where(regular, 0).rolling(12).sum()
+    / rate_data['income'].where(regular, 0).rolling(12).sum().replace(0, np.nan))
+rate_data['overall_rate_12m'] = (rate_data['savings'].rolling(12).sum()
                                  / rate_data['income'].rolling(12).sum().replace(0, np.nan))
 
 if rate_data['savings_rate'].notna().any():
+    hover = '%{x|%b %Y}: %{y:.1%}<extra></extra>'
     fig_rate = go.Figure()
-    fig_rate.add_trace(go.Bar(
-        x=rate_data['date'], y=rate_data['savings_rate'], name='Monthly',
-        marker_color=np.where(rate_data['savings_rate'] < 0, '#d6452a', '#2a78d6'),
-        hovertemplate='%{x|%b %Y}: %{y:.1%}<extra></extra>',
-    ))
-    if rate_data['savings_rate_12m'].notna().any():
-        fig_rate.add_trace(go.Scatter(
-            x=rate_data['date'], y=rate_data['savings_rate_12m'], mode='lines',
-            name='Rolling 12 months', line=dict(color='#d6782a', width=3),
-            hovertemplate='%{x|%b %Y}: %{y:.1%}<extra></extra>',
-        ))
-    fig_rate.update_layout(yaxis_tickformat=".0%", xaxis_title=None,
+    for is_bonus, name, colour in ((False, 'Regular month', '#2a78d6'),
+                                   (True, 'Bonus month', '#9b6bd6')):
+        part = rate_data[rate_data['is_bonus'] == is_bonus]
+        if not part.empty:
+            # fixed width (~25 days, in ms): plotly otherwise sizes each trace's
+            # bars from the gap between its own points, so the sparse bonus
+            # months would be drawn months wide
+            fig_rate.add_trace(go.Bar(x=part['date'], y=part['savings_rate'], name=name,
+                                      marker_color=colour, hovertemplate=hover,
+                                      width=25 * 24 * 3600 * 1000))
+    for col, name, colour in (('base_rate_12m', 'Base salary (rolling 12m)', '#d6782a'),
+                              ('overall_rate_12m', 'Incl. bonus (rolling 12m)', '#3aa66b')):
+        if rate_data[col].notna().any():
+            fig_rate.add_trace(go.Scatter(x=rate_data['date'], y=rate_data[col], mode='lines',
+                                          name=name, line=dict(color=colour, width=3),
+                                          hovertemplate=hover))
+    # overlay: the two bar traces never share a month, and grouping would
+    # draw every bar at half width, offset from its date
+    fig_rate.update_layout(yaxis_tickformat=".0%", xaxis_title=None, barmode='overlay',
                            yaxis_title='Share of income saved', legend_title=None)
     apply_monthly_xaxis(fig_rate, len(rate_data))
     st.plotly_chart(fig_rate)
 
-    rate_12m, rate_rows = trailing_savings_rate(full_data)
-    if rate_12m is not None:
-        st.metric(f"Savings Rate ({len(rate_rows)}m)", f"{rate_12m:.1%}")
+    rates = savings_rates(full_data)
+    n = len(rates['rows'])
+    rc1, rc2 = st.columns(2)
+    rc1.metric(f"Base Salary Savings Rate ({n}m)",
+               f"{rates['base']:.1%}" if rates['base'] is not None else "—",
+               help="Regular months only: the share of your usual salary you save.")
+    rc2.metric(f"Savings Rate incl. Bonus ({n}m)",
+               f"{rates['overall']:.1%}" if rates['overall'] is not None else "—",
+               help="Every month, bonus months included.")
+
+    bonus_rows = rates['bonus_rows']
+    bonus_note = (
+        "Bonus months in this window: " + ", ".join(
+            f"{d:%b %Y} (+{CUR}{b:,.0f} above usual)"
+            for d, b in zip(bonus_rows['date'], bonus_rows['bonus'])) + "."
+        if not bonus_rows.empty else "No bonus months in this window."
+    )
     st.caption(
-        "Savings ÷ take-home income. Capital gains and pension contributions are not "
-        "counted. The rolling line starts once 12 months of data exist."
+        f"Savings ÷ take-home income. A month counts as a bonus month when its income "
+        f"is more than {BONUS_THRESHOLD - 1:.0%} above the usual (median) salary around "
+        f"it. {bonus_note} Capital gains and pension contributions are not counted. "
+        "The rolling lines start once 12 months of data exist."
     )
 
 # monthly expenses

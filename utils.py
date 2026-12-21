@@ -756,18 +756,53 @@ def liquid_change(full_data):
     return values.iloc[-1], change, pct
 
 
-def trailing_savings_rate(full_data, months=12):
-    """Share of take-home income saved over the last `months` months.
+# A month counts as a bonus month when its income is this much above the usual
+# salary around it. 25% clears ordinary raises (yours have been under that)
+# while catching bonus payments, which are usually far larger.
+BONUS_THRESHOLD = 1.25
 
+
+def tag_bonus_months(rows):
+    """Mark the months whose income spikes above the usual salary.
+
+    The usual salary is the median income over the 13 months centred on each
+    month — a median, so the spikes themselves don't pull it up, and a
+    moving one, so it follows raises instead of flagging every month after
+    one. Adds `usual_income`, `is_bonus` and `bonus` (the amount above usual,
+    0 in regular months).
+    """
+    usual = rows['income'].rolling(13, center=True, min_periods=1).median()
+    is_bonus = rows['income'] > usual * BONUS_THRESHOLD
+    return rows.assign(usual_income=usual, is_bonus=is_bonus,
+                       bonus=(rows['income'] - usual).where(is_bonus, 0.0))
+
+
+def _rate(rows):
+    income = rows['income'].sum()
+    return rows['savings'].sum() / income if income else None
+
+
+def savings_rates(full_data, months=12):
+    """Share of take-home income saved over the last `months` months, two ways.
+
+    - `base`: regular months only — what you save out of your usual salary.
+    - `overall`: every month, so bonus months add their extra on top.
     Savings only — investment gains are left out, so this measures habits,
     not the market — and pension contributions aren't counted (income is
-    take-home). A ratio of totals, not an average of monthly ratios, so a
-    bonus month weighs by its size instead of distorting the figure.
-    Returns (rate or None, the rows used).
+    take-home). Ratios of totals, not averages of monthly ratios.
+
+    Bonus months are tagged across the whole history before taking the last
+    `months`, so the usual salary near the window's edges has context.
+    Returns a dict with both rates (None without income), the window's
+    `rows` and its `bonus_rows`.
     """
-    rows = monthly_rows(full_data).tail(months)
-    income = rows['income'].sum()
-    return (rows['savings'].sum() / income if income else None), rows
+    rows = tag_bonus_months(monthly_rows(full_data)).tail(months)
+    return {
+        'base': _rate(rows[~rows['is_bonus']]),
+        'overall': _rate(rows),
+        'rows': rows,
+        'bonus_rows': rows[rows['is_bonus']],
+    }
 
 
 def change_badge(current, previous, label):
