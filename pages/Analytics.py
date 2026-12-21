@@ -210,15 +210,31 @@ else:
     current_fy_income_savings = current_fy_data['savings'].sum()
     current_fy_capital_gain = current_fy_data['capital_gain'].sum()
     current_fy_total_savings = current_fy_income_savings + current_fy_capital_gain
+    current_fy_expenses = current_fy_data['expenses'].sum()
+
+    # change vs the same months of the previous year (Jan up to this year's
+    # latest logged month), so a part-finished year isn't compared against a
+    # full one — no delta shown when there is nothing (or zero) to compare to
+    prev_fy_start = pd.Timestamp(year=today.year - 1, month=1, day=1)
+    prev_period_end = current_fy_data['date'].max() - pd.DateOffset(years=1)
+    prev_period_expenses = full_data.loc[(full_data['date'] >= prev_fy_start)
+                                         & (full_data['date'] <= prev_period_end), 'expenses'].sum()
+    prev_period_label = (f"{prev_period_end:%b %Y}" if prev_period_end.month == 1
+                         else f"{prev_fy_start:%b}–{prev_period_end:%b %Y}")
+    expenses_delta = (f"{current_fy_expenses / prev_period_expenses - 1:+.1%} vs {prev_period_label}"
+                      if prev_period_expenses else None)
 
     current_fy_twr = (1 + current_fy_data['monthly_returns'].fillna(0)).prod() - 1
 
     st.subheader(f"{current_fy_start.strftime('%b %Y')} – {current_fy_end.strftime('%b %Y')}")
 
-    col1, col2, col3 = st.columns(3)
+    col1, col2, col3, col4 = st.columns(4)
     col1.metric("Total Savings", f"{CUR}{current_fy_total_savings:,.0f}")
     col2.metric("From Income", f"{CUR}{current_fy_income_savings:,.0f}")
     col3.metric("From Capital Gains", f"{CUR}{current_fy_capital_gain:,.0f}", f"{current_fy_twr:.1%} time-weighted return")
+    # inverse: rising expenses show red, falling show green
+    col4.metric("Total Expenses", f"{CUR}{current_fy_expenses:,.0f}", expenses_delta,
+                delta_color="inverse")
 
 # --- PREVIOUS FISCAL YEAR SUMMARY ---
 
@@ -235,12 +251,14 @@ else:
     fy_income_savings = fy_data['savings'].sum()
     fy_capital_gain = fy_data['capital_gain'].sum()
     fy_total_savings = fy_income_savings + fy_capital_gain
+    fy_expenses = fy_data['expenses'].sum()
 
     fy_twr = (1 + fy_data['monthly_returns'].fillna(0)).prod() - 1
 
     st.subheader(f"{fy_start.strftime('%b %Y')} – {fy_end.strftime('%b %Y')}")
 
-    col1, col2, col3 = st.columns(3)
+    col1, col2, col3, col4 = st.columns(4)
     col1.metric("Total Savings", f"{CUR}{fy_total_savings:,.0f}")
     col2.metric("From Income", f"{CUR}{fy_income_savings:,.0f}")
     col3.metric("From Capital Gains", f"{CUR}{fy_capital_gain:,.0f}", f"{fy_twr:.1%} time-weighted return")
+    col4.metric("Total Expenses", f"{CUR}{fy_expenses:,.0f}")
