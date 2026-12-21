@@ -12,9 +12,6 @@ CUR = get_currency()
 
 st.title('Projections')
 
-if 'randomize' not in st.session_state:
-    st.session_state['randomize'] = False
-
 N_SIMS = 3000  # fixed: enough paths for smooth percentile bands, still instant
 EQUITY_RETURN = 8  # long-run historic equities return %, used as the return default
 
@@ -52,11 +49,8 @@ if custom_start:
     expenses_range = "as entered above"
     sample_note = "Custom starting point — using generic 8% return / 15% volatility defaults."
 else:
-    # generating full data using utils function with randomization option
-    if st.session_state.randomize:
-        full_data = generate_full_log(c, randomized=True)
-    else:
-        full_data = generate_full_log(c)
+    # generating full data using utils function (randomize mode is applied inside)
+    full_data = generate_full_log(c)
 
     if full_data.empty:
         st.info("No data yet. Add monthly positions and income on the **Data Insert** page "

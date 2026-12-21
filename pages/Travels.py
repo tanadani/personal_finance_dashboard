@@ -2,7 +2,8 @@ import pandas as pd
 import plotly.express as px
 import streamlit as st
 import datetime as dt
-from utils import get_db_connection, generate_trip_data, export_db_to_csv, get_currency, backup_db, DATE_FORMAT
+from utils import (get_db_connection, generate_trip_data, export_db_to_csv, get_currency,
+                   backup_db, DATE_FORMAT, writes_locked)
 
 conn = get_db_connection()
 c = conn.cursor()
@@ -62,6 +63,10 @@ if not trips.empty:
 
 st.subheader('Add Trip')
 
+# randomize mode: the edit form below is pre-filled from scaled figures, so
+# all saving is disabled rather than risk writing fake numbers over real ones
+locked = writes_locked()
+
 destinations = trips['place'].unique().tolist() if not trips.empty else []
 
 col1, col2 = st.columns([1, 1])
@@ -80,7 +85,7 @@ with col5:
 with col6:
     life = st.number_input(f"Living {CUR}", min_value=0)
 
-if st.button("Save Trip"):
+if st.button("Save Trip", disabled=locked):
     backup_db(conn)
     conn.execute(
         "INSERT INTO trips_logs VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -117,8 +122,8 @@ else:
         life        = st.number_input(f"Living {CUR}", value=int(record["life"]), min_value=0)
         confirm_del = st.checkbox("Confirm deletion")
 
-        submitted = st.form_submit_button("Update Record")
-        deleted   = st.form_submit_button("Delete Record")
+        submitted = st.form_submit_button("Update Record", disabled=locked)
+        deleted   = st.form_submit_button("Delete Record", disabled=locked)
 
         if submitted:
             backup_db(conn)

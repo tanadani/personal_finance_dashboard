@@ -35,7 +35,10 @@ Insert** page and every chart populates automatically.
 - **Travels** — track trip costs (flights / accommodation / living) with per-trip,
   daily, and annual breakdowns.
 - **Configurable currency** and an optional **"Randomize data"** demo mode that
-  scales every figure by a random factor so you can share a screenshot safely.
+  multiplies every amount on every page by one random factor, so you can share a
+  screenshot safely. Totals still add up and percentages (returns, allocation,
+  savings rate) stay real. While it's on, saving and editing are disabled and the
+  IBKR page is hidden.
 - **Optional IBKR brokerage analytics** — an Interactive Brokers "Direct Sleeve"
   page (NAV, TWR, drawdown, contribution analysis from Flex Query CSV exports).
   **Off by default**; enable it under **⚙️ Settings** in the sidebar.

@@ -1,5 +1,5 @@
 import streamlit as st
-from utils import get_db_connection, render_controls
+from utils import get_db_connection, render_controls, is_randomized
 
 st.set_page_config(page_title="Finance Dashboard", layout="wide")
 
@@ -21,8 +21,10 @@ pages = [
     st.Page("pages/Travels.py",     title="Travels"),
 ]
 
-# optional feature: only appears in the nav when enabled (off by default)
-if ibkr_enabled:
+# optional feature: only appears in the nav when enabled (off by default).
+# Hidden in randomize mode — it reads its own uploaded exports, which the
+# demo multiplier doesn't reach, so it would show real figures.
+if ibkr_enabled and not is_randomized():
     pages.append(
         st.Page("pages/IBKR_Direct_Sleeve.py", title="IBKR Direct Sleeve")
     )

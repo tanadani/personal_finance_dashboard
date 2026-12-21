@@ -224,6 +224,66 @@ def _persist_ibkr():
     set_setting("enable_ibkr", st.session_state["enable_ibkr"])
 
 
+# ---------------------------------------------------------------------------
+# Randomize (demo) mode
+#
+# Every money amount the app reads is multiplied by one random factor, drawn
+# each time the toggle is switched on. A single factor keeps the dashboard
+# internally consistent — totals add up, charts keep their shape, and every
+# ratio (returns, savings rate, allocation, travel share) stays real — while no
+# absolute figure is. The factor is applied inside the loaders below, never by
+# the pages, so a page can't forget it.
+#
+# Pages that write to the database must call writes_locked() and refuse to
+# save: their forms are pre-filled from scaled data, so saving would persist
+# fake numbers over real ones.
+# ---------------------------------------------------------------------------
+def _draw_random_factor():
+    # keep clear of 1.0 so the demo never shows numbers close to the real ones
+    rng = np.random.default_rng()
+    return float(rng.choice([rng.uniform(0.4, 0.8), rng.uniform(1.25, 1.6)]))
+
+
+def _on_randomize_toggle():
+    if st.session_state.get("randomize"):
+        st.session_state["random_factor"] = _draw_random_factor()
+
+
+def is_randomized():
+    return bool(st.session_state.get("randomize", False))
+
+
+def random_factor():
+    """The active demo multiplier, or 1.0 when randomize is off."""
+    if not is_randomized():
+        return 1.0
+    if "random_factor" not in st.session_state:  # e.g. toggled on before a restart
+        st.session_state["random_factor"] = _draw_random_factor()
+    return st.session_state["random_factor"]
+
+
+def scale_money(df, cols):
+    """Apply the demo multiplier to the given money columns (no-op when off)."""
+    factor = random_factor()
+    if factor != 1.0 and not df.empty:
+        df[cols] = df[cols].astype(float) * factor
+    return df
+
+
+def writes_locked():
+    """True while randomize is on: pages must not save, edit or delete.
+
+    Shows the explanation once per call site, so each page states why its
+    buttons are disabled.
+    """
+    if is_randomized():
+        st.warning("**Randomize data is on** — figures here are scaled, so saving, "
+                   "editing and deleting are disabled. Switch it off in the sidebar to "
+                   "make changes.")
+        return True
+    return False
+
+
 def render_controls():
     """Render shared settings in the sidebar and return whether IBKR is enabled.
 
@@ -248,7 +308,10 @@ def render_controls():
         st.toggle(
             "Randomize data",
             key="randomize",
-            help="Scale every figure by a random factor so the dashboard can be demoed without exposing real numbers.",
+            on_change=_on_randomize_toggle,
+            help="Scale every amount by one random factor so the dashboard can be demoed "
+                 "without exposing real numbers. Percentages stay real. Saving is "
+                 "disabled while it's on.",
         )
         with st.expander("⚙️ Settings"):
             st.toggle(
@@ -319,17 +382,6 @@ def export_db_to_csv(conn):
             pass  # table may not exist yet
 
 
-def randomize(df):
-    randomized_df = df.copy()
-    for col in randomized_df.columns:
-        # Generate uniform random values between 0 and 2 * original value
-        randomized_df[col] = np.random.uniform(
-            low=0,
-            high=2 * randomized_df[col].values
-        )
-    return randomized_df
-
-
 # ---------------------------------------------------------------------------
 # Cross-account flows
 #
@@ -368,6 +420,7 @@ def load_account_flows(c):
 
     df['date'] = pd.to_datetime(df['date'], format=DATE_FORMAT)
     df['amount'] = df['amount'].astype(float)
+    scale_money(df, ['amount'])
     return df.sort_values(['date', 'from_account']).reset_index(drop=True)
 
 
@@ -406,6 +459,8 @@ def load_monthly_positions(c, warn=True):
     positions['date'] = pd.to_datetime(positions['date'], format=DATE_FORMAT)
     positions = (positions.groupby(['account', 'date'], as_index=False)
                  [['inflows', 'outflows', 'end_value']].sum())
+    # flows come back already scaled from load_account_flows
+    scale_money(positions, ['inflows', 'outflows', 'end_value'])
     for col in ('flow_in', 'flow_out', 'dist_in', 'dist_out'):
         positions[col] = 0.0
 
@@ -455,7 +510,7 @@ _FULL_LOG_COLUMNS = ['income', 'inflows', 'outflows', 'end_value', 'start_value'
                      'cumulative_savings', 'date']
 
 
-def generate_full_log(c, randomized=False):
+def generate_full_log(c):
     # loading monthly logs and salary logs from database and formatting.
     # positions come through the shared loader, so cross-account flows are
     # already in inflows/outflows — a no-op at this level, since summing the
@@ -472,15 +527,11 @@ def generate_full_log(c, randomized=False):
         return pd.DataFrame(columns=_FULL_LOG_COLUMNS)
 
     income_df['date'] = pd.to_datetime(income_df['date'], format=DATE_FORMAT)
+    scale_money(income_df, ['income'])  # positions are scaled by their loader
     income_df.set_index('date', inplace=True)
 
     # creating a monthly dataframe
     total_df = monthly_df.groupby('date')[['inflows', 'outflows', 'end_value']].sum()
-
-    # creating random option
-    if randomized:
-        total_df = randomize(total_df)
-        income_df = randomize(income_df)
 
     # calculating capital gains, incomes and expenses and creating a merged dataframe
     total_df['start_value'] = total_df['end_value'].shift().fillna(0)
@@ -549,7 +600,7 @@ def simulate_paths(start_value, contributions, expected_return, volatility, n_si
     return history
 
 
-def generate_pension_log(c, randomized=False):
+def generate_pension_log(c):
     """Load pension snapshots as a cleaned, provider-sorted dataframe.
 
     Returns an empty frame (no columns guaranteed) when nothing is logged yet,
@@ -563,13 +614,12 @@ def generate_pension_log(c, randomized=False):
         return df
 
     df['date'] = pd.to_datetime(df['date'], format=DATE_FORMAT)
-    if randomized:
-        df[['contribution', 'value']] = randomize(df[['contribution', 'value']])
+    scale_money(df, ['contribution', 'value'])
     df = df.sort_values(['provider', 'date']).reset_index(drop=True)
     return df
 
 
-def generate_net_worth(c, full_data, randomized=False):
+def generate_net_worth(c, full_data):
     """Monthly net worth series: liquid accounts plus locked pension pots.
 
     Stage-1 scope — no illiquid assets or liabilities yet. Both inputs are
@@ -588,7 +638,7 @@ def generate_net_worth(c, full_data, randomized=False):
     liquid = full_data['end_value']
 
     pension = pd.Series(0.0, index=liquid.index)
-    pensions = generate_pension_log(c, randomized=randomized)
+    pensions = generate_pension_log(c)
     if not pensions.empty:
         pivot = pensions.pivot_table(index='date', columns='provider',
                                      values='value', aggfunc='last').sort_index()
@@ -609,6 +659,7 @@ def generate_trip_data(c):
     trips = c.execute("SELECT rowid, * FROM trips_logs").fetchall()
     trips_df = pd.DataFrame(trips, columns=['rowid', 'place', 'days', 'flights', 'house', 'life', 'date', 'unique_index'])
     trips_df['date'] = pd.to_datetime(trips_df['date'], format=DATE_FORMAT)
+    scale_money(trips_df, ['flights', 'house', 'life'])
     trips_df['total'] = trips_df['flights'] + trips_df['house'] + trips_df['life']
     trips_df['daily'] = trips_df['total'] / trips_df['days']
     trips_df['unique_trip'] = trips_df['place'] + ' ' + trips_df['date'].dt.strftime('%b %Y')

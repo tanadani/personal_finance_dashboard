@@ -6,7 +6,8 @@ import streamlit as st
 import datetime as dt
 from utils import (get_db_connection, get_currency, generate_pension_log,
                    simulate_paths, get_setting, set_setting, month_input,
-                   export_db_to_csv, backup_db, DATE_FORMAT, apply_monthly_xaxis)
+                   export_db_to_csv, backup_db, DATE_FORMAT, apply_monthly_xaxis,
+                   writes_locked)
 
 conn = get_db_connection()
 c = conn.cursor()
@@ -27,10 +28,7 @@ st.title('Pension')
 if 'pension_msg' in st.session_state:
     st.success(st.session_state.pop('pension_msg'))
 
-if 'randomize' not in st.session_state:
-    st.session_state['randomize'] = False
-
-pensions = generate_pension_log(c, randomized=st.session_state.randomize)
+pensions = generate_pension_log(c)  # randomize mode is applied inside
 
 st.caption(
     "Private pensions are tracked separately because the money is locked until "
@@ -196,6 +194,10 @@ if not pensions.empty:
 # ---------------------------------------------------------------------------
 st.subheader('Add Snapshot')
 
+# randomize mode: everything below is pre-filled from scaled figures, so all
+# saving is disabled rather than risk writing fake numbers over real ones
+locked = writes_locked()
+
 providers = pensions['provider'].unique().tolist() if not pensions.empty else []
 
 acol1, acol2 = st.columns([1, 1])
@@ -211,7 +213,7 @@ with bcol1:
 with bcol2:
     value = st.number_input(f"Current pot value {CUR}", min_value=0)
 
-if st.button("Save Snapshot"):
+if st.button("Save Snapshot", disabled=locked):
     if not provider:
         st.warning("Enter a provider name.")
     else:
@@ -262,8 +264,8 @@ else:
                                        value=int(record["value"]), min_value=0)
         confirm_del  = st.checkbox("Confirm deletion")
 
-        submitted = st.form_submit_button("Update Record")
-        deleted   = st.form_submit_button("Delete Record")
+        submitted = st.form_submit_button("Update Record", disabled=locked)
+        deleted   = st.form_submit_button("Delete Record", disabled=locked)
 
         if submitted:
             backup_db(conn)
